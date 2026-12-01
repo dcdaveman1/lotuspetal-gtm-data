@@ -1,0 +1,110 @@
+# dbt on GitHub Actions
+#   pull request -> build + test everything in ci_analytics / ci_bi (live views untouched)
+#   merge to main -> build + test into analytics / bi (prod)
+#   every morning -> test prod and check source freshness (sync running, lists arriving)
+# A failed run emails the repo owner (GitHub's default notifications).
+#
+# Repository settings needed (Settings -> Secrets and variables -> Actions):
+#   secret   DBT_CI_PASSWORD      password of the dbt_ci database login (migration 022)
+#   variable SUPABASE_POOLER_HOST  e.g. aws-0-us-west-2.pooler.supabase.com (Supabase -> Connect -> Session pooler)
+name: dbt
+
+on:
+  pull_request:
+    paths:
+      - "models/**"
+      - "macros/**"
+      - "tests/**"
+      - "dbt_project.yml"
+      - "requirements.txt"
+      - ".github/workflows/dbt.yml"
+  push:
+    branches: [main]
+    paths:
+      - "models/**"
+      - "macros/**"
+      - "tests/**"
+      - "dbt_project.yml"
+      - "requirements.txt"
+      - ".github/workflows/dbt.yml"
+  schedule:
+    - cron: "17 11 * * *"   # 6:17 am Eastern (11:17 UTC)
+  workflow_dispatch:         # "Run workflow" button: deploys main to prod
+
+# one prod run at a time; pull requests share the ci schemas, so they queue too
+concurrency:
+  group: dbt-${{ github.event_name == 'pull_request' && 'ci' || 'prod' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dbt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DBT_PROFILES_DIR: ${{ github.workspace }}/.ci
+      DBT_CI_PASSWORD: ${{ secrets.DBT_CI_PASSWORD }}
+      SUPABASE_POOLER_HOST: ${{ vars.SUPABASE_POOLER_HOST }}
+      DO_NOT_TRACK: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dbt
+        run: pip install -r requirements.txt
+
+      - name: Write the CI profile (no secrets in it; they come from env vars)
+        run: |
+          mkdir -p .ci
+          cat > .ci/profiles.yml <<'YML'
+          lotuspetal_leads:
+            target: ci
+            outputs:
+              ci:
+                type: postgres
+                host: "{{ env_var('SUPABASE_POOLER_HOST') }}"
+                port: 5432
+                user: dbt_ci.kojbjhbrpqkrmhtdbnnq
+                password: "{{ env_var('DBT_CI_PASSWORD') }}"
+                role: dbt_runner
+                dbname: postgres
+                schema: ci
+                sslmode: require
+                threads: 4
+              prod:
+                type: postgres
+                host: "{{ env_var('SUPABASE_POOLER_HOST') }}"
+                port: 5432
+                user: dbt_ci.kojbjhbrpqkrmhtdbnnq
+                password: "{{ env_var('DBT_CI_PASSWORD') }}"
+                role: dbt_runner
+                dbname: postgres
+                schema: analytics
+                sslmode: require
+                threads: 4
+          YML
+
+      - name: Check the connection
+        run: dbt debug
+
+      - name: Pull request - build and test in ci_ schemas
+        if: github.event_name == 'pull_request'
+        run: dbt build --target ci
+
+      - name: Main - deploy to prod
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        run: dbt build --target prod
+
+      - name: Morning check - test prod
+        if: github.event_name == 'schedule'
+        run: dbt test --target prod
+
+      - name: Morning check - source freshness
+        if: github.event_name == 'schedule'
+        run: dbt source freshness --target prod

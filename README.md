@@ -49,6 +49,38 @@ The prod build replaces the existing hand-made views with dbt-built ones. Before
 
 Run the first prod build just after a sync run (minutes :01 to :08): for a moment during the build, views are being swapped, and a sync reading the write-back plan at that instant would skip its writes until the next run.
 
+## Who runs dbt, as which role
+
+Every run acts as **`dbt_runner`** (`role: dbt_runner` in the profile), the role that owns all dbt-built views
+(migrations 022 and 023). Only a view's owner can replace it, so mixing roles breaks later runs.
+
+- **GitHub Actions** signs in as `dbt_ci` (a member of `dbt_runner`, nothing else) and does the prod deploys.
+- **Your laptop** signs in as `postgres` and switches to `dbt_runner`. Use it for `dev`; run `prod` only if Actions is down.
+- `raw` and `core` tables have row-level security. `dbt_runner` reads them through SELECT-only policies named
+  `dbt_runner_read`. **A new table with RLS needs the same policy**, or views built on it see zero rows;
+  the test `assert_dbt_runner_can_read_rls_tables` fails until it has one:
+  `create policy dbt_runner_read on core.<table> for select to dbt_runner using (true);`
+
+## GitHub Actions (`.github/workflows/dbt.yml`)
+
+| When | What runs | Where it builds |
+|---|---|---|
+| A pull request changes models, macros, tests or project config | `dbt build --target ci` | `ci_analytics`, `ci_bi` (live views untouched) |
+| A merge or push to `main` | `dbt build --target prod` | `analytics`, `bi` |
+| Every morning, 6:17 am Eastern | `dbt test` and `dbt source freshness` on prod | read-only |
+| "Run workflow" button | `dbt build --target prod` | `analytics`, `bi` |
+
+A failed run emails you. Setup, once:
+
+1. In DBeaver, give the CI login a password (keep it in a password manager; it never goes in a file):
+   `alter role dbt_ci with login password '<long random password>';`
+2. In GitHub, Settings -> Secrets and variables -> Actions:
+   - **Secret** `DBT_CI_PASSWORD`: that password.
+   - **Variable** `SUPABASE_POOLER_HOST`: the session pooler host from Supabase -> Connect (the same host as your profile).
+3. Actions tab -> dbt -> **Run workflow** once to check the connection.
+
+Day to day: make a branch, change a model, open a pull request, read the check, merge. The merge deploys.
+
 ## Everyday commands
 
 | Command | What it does |
