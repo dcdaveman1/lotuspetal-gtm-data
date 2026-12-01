@@ -14,7 +14,9 @@ select
     coalesce(bool_or(t.touch_type = 'meeting_held'), false)                    as meeting_held,
     coalesce(bool_or(t.touch_type = 'meeting_no_show'), false)                 as meeting_no_show,
     min(t.occurred_at)                                                         as first_touch_at,
-    min(t.occurred_at) filter (where t.touch_type = 'meeting_booked')          as first_meeting_booked_at
+    min(t.occurred_at) filter (where t.touch_type = 'meeting_booked')          as first_meeting_booked_at,
+    coalesce(bool_or({{ reached_prospect('t') }}), false)                       as reached_prospect,
+    coalesce(bool_or(t.touch_type = 'wrong_number'), false)                    as wrong_number
 from {{ source('core', 'list_leads') }} ll
 join {{ source('core', 'source_lists') }} sl on sl.list_id = ll.list_id
 left join {{ source('core', 'touches') }} t on t.lead_id = ll.lead_id

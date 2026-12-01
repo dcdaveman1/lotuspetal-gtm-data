@@ -3,7 +3,7 @@
 with lead_state as (
     select ll.company_id, ll.lead_id,
            exists (select 1 from {{ source('core', 'touches') }} t where t.lead_id = ll.lead_id and t.touch_type = 'dial')   as dialed,
-           exists (select 1 from {{ source('core', 'touches') }} t where t.lead_id = ll.lead_id and t.touch_type = 'connect')
+           exists (select 1 from {{ source('core', 'touches') }} t where t.lead_id = ll.lead_id and {{ reached_prospect('t') }})
              or exists (select 1 from {{ source('core', 'deals') }} d where d.first_lead_id = ll.lead_id)                    as reached,
            exists (select 1 from {{ ref('unresponsive_leads') }} u where u.lead_id = ll.lead_id)             as unresponsive
       from {{ source('core', 'list_leads') }} ll
