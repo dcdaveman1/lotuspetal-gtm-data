@@ -13,7 +13,7 @@ dials as (
      where t.touch_type = 'dial' and t.lead_id is not null
 ),
 reached as (
-    select lead_id from {{ source('core', 'touches') }} where touch_type = 'connect' and lead_id is not null
+    select t.lead_id from {{ source('core', 'touches') }} t where {{ reached_prospect('t') }} and t.lead_id is not null
     union
     select first_lead_id from {{ source('core', 'deals') }} where first_lead_id is not null
 ),
@@ -30,7 +30,7 @@ counts as (
            count(*) filter (where t.touch_type = 'no_answer')    as no_answers,
            count(*) filter (where t.touch_type = 'voicemail')    as voicemails,
            count(*) filter (where t.touch_type = 'wrong_number') as wrong_numbers,
-           count(*) filter (where t.touch_type = 'connect')      as short_connects,
+           count(*) filter (where t.touch_type = 'connect')      as gatekeeper_messages,
            min(t.occurred_at) filter (where t.touch_type = 'dial') as first_dial_at,
            max(t.occurred_at) filter (where t.touch_type = 'dial') as last_dial_at,
            (array_agg(t.rep_id order by t.occurred_at desc) filter (where t.touch_type = 'dial'))[1] as last_rep_id
@@ -51,7 +51,7 @@ select ll.lead_id,
        k.no_answers,
        k.voicemails,
        k.wrong_numbers,
-       k.short_connects,
+       k.gatekeeper_messages,
        k.first_dial_at,
        k.last_dial_at,
        h.became_unresponsive_at,

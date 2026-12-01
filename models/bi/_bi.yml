@@ -43,4 +43,4 @@ models:
         data_tests:
           - accepted_values:
               arguments:
-                values: ['Not dialed', 'Attempting', 'Reached', 'Meeting booked', 'Unresponsive']
+                values: ['Not dialed', 'Attempting', 'Reached', 'Wrong number', 'Meeting booked', 'Unresponsive']

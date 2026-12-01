@@ -1,4 +1,6 @@
--- What the next hubspot-sync run writes to HubSpot (016-020). The Edge Function reads this view by name.
+-- What the next hubspot-sync run writes to HubSpot (016-020, 024). The Edge Function reads this view by name.
+-- Connected only when the prospect was reached (Connected / Meeting booked); a gatekeeper message keeps the lead dialing.
+-- One Wrong number call sets WRONG_NUMBER (off until the HubSpot option exists: core.sync_settings wrong_number_writes).
 -- Lead Status moves forward only; Bad Timing, Unqualified and Open are never touched; Open Deal replaces In Progress.
 -- A deal is created per Meeting booked call (7 days), unless the company or contact has an open outbound deal.
 -- Writes happen only for actions switched on in core.sync_settings.
@@ -18,7 +20,11 @@ status_target as (
              when exists (select 1 from {{ source('core', 'deals') }} d
                            where d.first_lead_id = lc.lead_id and d.closed_at is null)            then 'OPEN_DEAL'
              when exists (select 1 from {{ source('core', 'touches') }} t
-                           where t.lead_id = lc.lead_id and t.touch_type = 'connect')             then 'CONNECTED'
+                           where t.lead_id = lc.lead_id and {{ reached_prospect('t') }})          then 'CONNECTED'
+             when exists (select 1 from {{ source('core', 'touches') }} t
+                           where t.lead_id = lc.lead_id and t.touch_type = 'wrong_number')
+              and exists (select 1 from {{ source('core', 'sync_settings') }} s
+                           where s.setting = 'wrong_number_writes' and s.enabled)                 then 'WRONG_NUMBER'
              when exists (select 1 from {{ ref('unresponsive_leads') }} u where u.lead_id = lc.lead_id)
               and exists (select 1 from {{ source('core', 'sync_settings') }} s
                            where s.setting = 'unresponsive_writes' and s.enabled)                 then 'UNRESPONSIVE'
@@ -62,7 +68,7 @@ select 'set_lead_status'::text as action,
        jsonb_build_object('contact', st.contact_name, 'from', st.current_status, 'to', st.target_status) as details
   from status_target st
  where st.target_status is not null
-   and (   (    coalesce(st.current_status, '') in ('', 'NEW', 'ATTEMPTED_TO_CONTACT', 'UNRESPONSIVE', 'CONNECTED')
+   and (   (    coalesce(st.current_status, '') in ('', 'NEW', 'ATTEMPTED_TO_CONTACT', 'UNRESPONSIVE', 'WRONG_NUMBER', 'CONNECTED')
             and core.lead_status_rank(st.target_status) > core.lead_status_rank(st.current_status))
         -- 020: a real deal replaces In Progress ("interested, no meeting yet"); Bad Timing, Unqualified, Open stay untouched
         or (st.target_status = 'OPEN_DEAL' and st.current_status = 'IN_PROGRESS'))

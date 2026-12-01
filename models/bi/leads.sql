@@ -12,9 +12,12 @@ select lf.lead_id,
        lf.connected,
        lf.meeting_booked,
        lf.meeting_held,
+       lf.reached_prospect,
+       lf.wrong_number,
        (u.lead_id is not null)                               as unresponsive,
        case when lf.meeting_booked          then 'Meeting booked'
-            when lf.connected               then 'Reached'
+            when lf.reached_prospect        then 'Reached'
+            when lf.wrong_number            then 'Wrong number'
             when u.lead_id is not null      then 'Unresponsive'
             when coalesce(lf.dials, 0) > 0  then 'Attempting'
             else 'Not dialed' end                            as stage,
