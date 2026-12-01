@@ -1,0 +1,54 @@
+# Metabase dashboard as code (metabase/dashboard.yml + metabase/cards/*.sql)
+#   pull request  -> validate the definition offline (no Metabase calls)
+#   merge to main -> validate, then create/update the collection, cards and dashboard in Metabase
+#   Run workflow  -> same as a merge: rebuilds the dashboard from main (e.g. after someone edited it by hand)
+#
+# Repository settings (Settings -> Secrets and variables -> Actions):
+#   secret   METABASE_API_KEY   Metabase API key (Admin settings -> Authentication -> API keys), Administrators group
+#   variable METABASE_URL       https://icy-raft.metabaseapp.com
+name: metabase
+
+on:
+  pull_request:
+    paths:
+      - "metabase/**"
+      - "scripts/metabase_deploy.py"
+      - ".github/workflows/metabase.yml"
+  push:
+    branches: [main]
+    paths:
+      - "metabase/**"
+      - "scripts/metabase_deploy.py"
+      - ".github/workflows/metabase.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: metabase
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  metabase:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install requests pyyaml
+
+      - name: Validate the dashboard definition
+        run: python scripts/metabase_deploy.py --validate
+
+      - name: Deploy to Metabase
+        if: github.event_name != 'pull_request'
+        env:
+          METABASE_URL: ${{ vars.METABASE_URL }}
+          METABASE_API_KEY: ${{ secrets.METABASE_API_KEY }}
+        run: python scripts/metabase_deploy.py

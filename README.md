@@ -81,6 +81,28 @@ A failed run emails you. Setup, once:
 
 Day to day: make a branch, change a model, open a pull request, read the check, merge. The merge deploys.
 
+## Metabase dashboard (`metabase/`)
+
+The GTM dashboard is defined in the repo and built by GitHub Actions (`.github/workflows/metabase.yml`):
+
+- `metabase/dashboard.yml`: tabs, cards, chart types, sizes and filters.
+- `metabase/cards/*.sql`: one query per card, reading only the `bi` schema.
+- `scripts/metabase_deploy.py`: creates or updates the **GTM Dashboard** collection, its cards and the
+  **LotusPetal GTM** dashboard through Metabase's API. `--validate` checks the definition offline.
+
+| When | What runs |
+|---|---|
+| A pull request changes `metabase/` | Offline validation only |
+| A merge to `main` | Validation, then deploy to Metabase |
+| Actions -> metabase -> Run workflow | Deploy from `main` (use it to undo hand edits) |
+
+**Change the dashboard here, not in Metabase.** Cards and the dashboard named in `dashboard.yml` are
+overwritten on the next deploy. Other questions people save in the collection are left alone.
+
+To add a card: write `metabase/cards/NN_name.sql`, add an entry under the right tab in `dashboard.yml`
+(name, sql, display, size, and chart settings), open a pull request. A filter reaches a card when its SQL
+contains `{{slug}}`; wrap the condition in `[[ ]]` so the card still works with the filter empty.
+
 ## Everyday commands
 
 | Command | What it does |
