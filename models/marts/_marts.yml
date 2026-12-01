@@ -1,0 +1,91 @@
+version: 2
+
+models:
+  - name: lead_funnel
+    description: One row per workable (unsuppressed) lead, with what happened to it.
+    columns:
+      - name: lead_id
+        data_tests: [unique, not_null]
+      - name: connected
+        description: At least one connect touch.
+
+  - name: deal_progress
+    description: One row per deal, with the furthest stages it reached.
+    columns:
+      - name: deal_id
+        data_tests: [unique, not_null]
+
+  - name: list_performance
+    description: >
+      One row per list, dial to close. Pilots and wins go to the list of the deal's
+      first_lead_id. Show rate = held / (held + no-shows).
+    columns:
+      - name: list_id
+        data_tests: [unique, not_null]
+
+  - name: rep_meetings
+    description: Every booked meeting, credited to the rep who booked it, with its outcome.
+
+  - name: rep_by_list
+    description: Rep x list, so reps are compared on the same lists. Conversation = connect of 60+ seconds.
+
+  - name: rep_scorecard
+    description: One row per rep active in the last year. Meetings and show rate belong to the booker.
+    columns:
+      - name: rep_id
+        data_tests: [unique, not_null]
+
+  - name: company_owners
+    description: Who currently owns each company.
+    columns:
+      - name: company_id
+        data_tests: [unique, not_null]
+
+  - name: ownership_conflicts
+    description: Anything breaking one-list-one-SDR (list level only). Must be empty.
+
+  - name: hubspot_import_queue
+    description: Clean, unsuppressed people ready for HubSpot, with owner, lp_* IDs and the person's time zone.
+    columns:
+      - name: lp_lead_id
+        description: Unique per row; a duplicate means a join fanned out (e.g. a rep with two HubSpot owner IDs).
+        data_tests: [unique, not_null]
+
+  - name: hubspot_import_file
+    description: The HubSpot import file for a list, with HubSpot column names and time zone format. Export filtered by "LP List ID".
+    columns:
+      - name: '"LP Lead ID"'
+        data_tests: [unique, not_null]
+
+  - name: unresponsive_leads
+    description: >
+      Leads dialed unresponsive_attempts times over at least unresponsive_min_days days (both in
+      core.sync_settings) with no pickup and no deal. Feeds the UNRESPONSIVE Lead Status write-back.
+    columns:
+      - name: lead_id
+        data_tests: [unique, not_null]
+
+  - name: unresponsive_companies
+    description: Companies with at least one unresponsive lead; fully_unresponsive when none of its leads was reached.
+    columns:
+      - name: company_id
+        data_tests: [unique, not_null]
+
+  - name: hubspot_writeback_plan
+    description: >
+      What the next hubspot-sync run writes to HubSpot. Read by name by the Edge Function, so its
+      columns (action, hubspot_object, hubspot_id, lead_id, details) are a contract: don't rename them.
+    columns:
+      - name: action
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['set_lead_status', 'create_deal']
+      - name: lead_id
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: source('core', 'list_leads')
+                field: lead_id

@@ -1,0 +1,46 @@
+version: 2
+
+# Team-facing views for Metabase. Metabase signs in as bi_reader, which can read only this schema.
+# Column names here are what people see on the dashboard: rename with care.
+
+models:
+  - name: lists
+    description: One row per delivered list, with its SDR, funnel counts and rates.
+    columns:
+      - name: list_id
+        data_tests: [unique, not_null]
+
+  - name: sdrs
+    description: One row per SDR active in the last year.
+    columns:
+      - name: sdr
+        data_tests: [unique, not_null]
+
+  - name: sdr_lists
+    description: One row per SDR x list.
+
+  - name: deals
+    description: One row per outbound deal, with its list, SDR, current stage and the date each stage was entered.
+    columns:
+      - name: deal_id
+        data_tests: [unique, not_null]
+      - name: current_stage
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['demo_scheduled', 'demo_no_show', 'demo_completed', 'pilot_scheduled', 'pilot_no_show',
+                         'pilot_completed', 'msa_sent', 'closed_won', 'closed_lost']
+
+  - name: daily_activity
+    description: One row per day (Eastern time) x SDR x list, with dials, outcomes, connects, conversations and meetings booked.
+
+  - name: leads
+    description: One row per workable lead, where it stands, and a link to its HubSpot record.
+    columns:
+      - name: lead_id
+        data_tests: [unique, not_null]
+      - name: stage
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ['Not dialed', 'Attempting', 'Reached', 'Meeting booked', 'Unresponsive']

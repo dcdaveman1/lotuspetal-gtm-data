@@ -1,0 +1,28 @@
+# Copy to ~/.dbt/profiles.yml (or keep in this folder as profiles.yml, which is git-ignored).
+# The password is read from an environment variable; never write it in this file.
+#   export SUPABASE_DB_PASSWORD='...'
+lotuspetal_leads:
+  target: dev
+  outputs:
+    # dev: builds into dev_analytics, so you can try changes without touching what dashboards read
+    dev:
+      type: postgres
+      host: aws-0-us-west-2.pooler.supabase.com     # Supabase -> Connect -> Session pooler
+      port: 5432
+      user: postgres.kojbjhbrpqkrmhtdbnnq
+      password: "{{ env_var('SUPABASE_DB_PASSWORD') }}"
+      dbname: postgres
+      schema: dev
+      sslmode: require
+      threads: 4
+    # prod: builds into analytics, the schema dashboards read
+    prod:
+      type: postgres
+      host: aws-0-us-west-2.pooler.supabase.com
+      port: 5432
+      user: postgres.kojbjhbrpqkrmhtdbnnq
+      password: "{{ env_var('SUPABASE_DB_PASSWORD') }}"
+      dbname: postgres
+      schema: analytics
+      sslmode: require
+      threads: 4

@@ -1,0 +1,30 @@
+name: lotuspetal_leads
+version: "1.0.0"
+config-version: 2
+profile: lotuspetal_leads
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+# dbt owns the analytics and bi schemas. raw and core are owned by the SQL migrations,
+# the loader (core.load_list) and the hubspot-sync function; dbt only reads them (as sources) and tests them.
+# Anything that reads a dbt view must itself be a dbt model: dbt replaces a view by renaming it and
+# dropping the old one with CASCADE, which would silently drop a dependent view dbt doesn't manage.
+models:
+  lotuspetal_leads:
+    marts:
+      +schema: analytics
+      +materialized: view
+    bi:
+      # Team-facing views for Metabase. A rebuilt view is a new object, so grants are re-applied every run.
+      +schema: bi
+      +materialized: view
+      +grants:
+        select: ['bi_reader']
+
+# After every run/build: fail loudly if any model's view is missing (see macros/assert_all_models_exist.sql).
+on-run-end:
+  - "{{ assert_all_models_exist() }}"

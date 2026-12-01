@@ -1,0 +1,259 @@
+version: 2
+
+# raw and core are built by the SQL migrations and core.load_list, not by dbt.
+# Declaring them here lets dbt test them, document them, and draw lineage from them.
+
+sources:
+  - name: raw
+    description: Delivered files exactly as received. Never edited.
+    schema: raw
+    tables:
+      - name: deliveries
+        description: One row per file received (main, accounts or signals).
+        config:
+          loaded_at_field: received_at
+          freshness:
+            warn_after: {count: 14, period: day}
+            error_after: {count: 30, period: day}
+        columns:
+          - name: file_name
+            data_tests: [unique, not_null]
+          - name: file_kind
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['main', 'accounts', 'signals']
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['received', 'loaded', 'partially_loaded', 'rejected']
+      - name: lead_rows
+        description: One row per CSV row of a main or accounts file, as delivered (row_data is JSON).
+      - name: signal_rows
+        description: One row per row of a signals file.
+      - name: hubspot_records
+        description: Latest copy of each HubSpot contact, call, meeting and deal pulled by the hubspot-sync Edge Function (013).
+        columns:
+          - name: object_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['contacts', 'companies', 'calls', 'meetings', 'deals']
+          - name: hubspot_id
+            data_tests: [not_null]
+      - name: sync_runs
+        description: One row per hubspot-sync run, with fetched, applied and written counts (013, 016).
+        config:
+          loaded_at_field: started_at
+          freshness:
+            warn_after: {count: 30, period: minute}
+            error_after: {count: 2, period: hour}
+      - name: sync_cursors
+        description: Where the next hubspot-sync pull starts, per object type (013).
+      - name: load_errors
+        description: Problems found by core.load_list. Errors reject a row; warnings drop one value.
+        columns:
+          - name: severity
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['error', 'warning']
+
+  - name: core
+    description: Clean, related tables; the source of truth. Written by core.load_list and the HubSpot sync.
+    schema: core
+    tables:
+      - name: source_lists
+        description: One row per delivered list. Every result rolls up to this.
+        columns:
+          - name: list_id
+            data_tests: [unique, not_null]
+          - name: source_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['usaspending', 'portal', 'inbound_form', 'event', 'referral', 'partner', 'legacy']
+          - name: owner_rep_id
+            description: The one SDR who owns the list.
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'reps')
+                    field: rep_id
+
+      - name: companies
+        description: One row per real company.
+        columns:
+          - name: company_id
+            data_tests: [unique, not_null]
+          - name: uei
+            data_tests: [unique]
+          - name: hubspot_company_id
+            data_tests: [unique]
+
+      - name: company_aliases
+        description: Every ID a company is known by; one alias resolves to one company.
+      - name: company_snapshots
+        description: Company facts that change over time, as of each list.
+      - name: icp_scores
+        description: What the ICP model said about a company in a list; never overwritten.
+      - name: company_signals
+        description: Company facts outside the 44 columns, one per row.
+
+      - name: contacts
+        description: One row per real person.
+        columns:
+          - name: contact_id
+            data_tests: [unique, not_null]
+          - name: company_id
+            data_tests:
+              - not_null
+              - relationships:
+                  arguments:
+                    to: source('core', 'companies')
+                    field: company_id
+          - name: first_name
+            data_tests: [not_null]
+          - name: hubspot_contact_id
+            data_tests: [unique]
+
+      - name: contact_identities
+        description: Every ID a person is known by; how dedupe works.
+      - name: contact_points
+        description: Emails and phones, many per person.
+        columns:
+          - name: kind
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['email', 'phone']
+
+      - name: list_leads
+        description: One row per person per list (one delivered row). The bridge between lists and people.
+        columns:
+          - name: lead_id
+            data_tests: [unique, not_null]
+          - name: list_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'source_lists')
+                    field: list_id
+          - name: company_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'companies')
+                    field: company_id
+          - name: contact_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'contacts')
+                    field: contact_id
+          - name: suppressed_reason
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['open_deal', 'customer', 'do_not_contact', 'recently_contacted',
+                             'duplicate_in_list', 'invalid_row', 'owned_by_other_rep']
+
+      - name: lead_assignments
+        description: Who owned each lead, and when.
+        columns:
+          - name: rep_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'reps')
+                    field: rep_id
+
+      - name: reps
+        description: Everyone on the sales team, past and present.
+        columns:
+          - name: rep_id
+            data_tests: [unique, not_null]
+          - name: email
+            data_tests: [unique, not_null]
+
+      - name: rep_identities
+        description: Each rep's ID in HubSpot, Nooks, Apollo and other tools.
+
+      - name: touches
+        description: Every dial, connect, email and meeting event, synced from the tools.
+        columns:
+          - name: touch_type
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['dial', 'connect', 'voicemail', 'no_answer', 'wrong_number',
+                             'email_sent', 'email_open', 'email_reply', 'email_bounce',
+                             'linkedin_request', 'linkedin_reply',
+                             'meeting_booked', 'meeting_held', 'meeting_no_show',
+                             'meeting_rescheduled', 'meeting_canceled', 'other']
+          - name: lead_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'list_leads')
+                    field: lead_id
+          - name: rep_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'reps')
+                    field: rep_id
+
+      - name: deal_stage_map
+        description: HubSpot pipeline stage ID to database stage, used by the sync (010).
+        columns:
+          - name: hubspot_stage_id
+            data_tests: [unique, not_null]
+
+      - name: deals
+        description: One row per HubSpot deal.
+        columns:
+          - name: deal_id
+            data_tests: [unique, not_null]
+          - name: hubspot_deal_id
+            data_tests: [unique]
+          - name: first_lead_id
+            data_tests:
+              - relationships:
+                  arguments:
+                    to: source('core', 'list_leads')
+                    field: lead_id
+
+      - name: stage_events
+        description: Every stage a deal enters, with its time.
+        columns:
+          - name: stage
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['demo_scheduled', 'demo_no_show', 'demo_completed', 'pilot_scheduled',
+                             'pilot_no_show', 'pilot_completed', 'msa_sent', 'closed_won', 'closed_lost']
+
+      - name: sync_settings
+        description: On/off switches and thresholds for the HubSpot write-back (016, 017).
+        columns:
+          - name: setting
+            data_tests: [unique, not_null]
+      - name: hubspot_writes
+        description: Every write the sync sent to HubSpot, with old and new values and the result (016).
+        columns:
+          - name: write_id
+            data_tests: [unique, not_null]
+          - name: status
+            data_tests:
+              - accepted_values:
+                  arguments:
+                    values: ['running', 'done', 'error']
+      - name: call_outcome_map
+        description: HubSpot call outcome IDs and the outcome codes the touch rules use (013).
+        columns:
+          - name: hubspot_outcome_id
+            data_tests: [unique, not_null]
+      - name: suppressions
+        description: The global do-not-contact list.

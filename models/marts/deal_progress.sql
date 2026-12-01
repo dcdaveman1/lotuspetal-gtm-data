@@ -1,0 +1,28 @@
+-- One row per deal: its pipeline, current stage, and every stage it has reached.
+-- Stages follow the HubSpot pipeline "Outbound Sales | Demo to Contract" (migration 010).
+with ranked as (
+    select
+        se.deal_id, se.stage, se.entered_at,
+        row_number() over (partition by se.deal_id order by se.entered_at desc, se.event_id desc) as rn
+    from {{ source('core', 'stage_events') }} se
+)
+select
+    d.deal_id,
+    d.company_id,
+    d.first_lead_id,
+    d.hubspot_pipeline_id,
+    d.acv,
+    max(r.stage) filter (where r.rn = 1)                       as current_stage,
+    bool_or(r.stage = 'demo_scheduled')                        as demo_scheduled,
+    bool_or(r.stage = 'demo_no_show')                          as demo_no_show,
+    bool_or(r.stage = 'demo_completed')                        as demo_completed,
+    bool_or(r.stage = 'pilot_scheduled')                       as pilot_scheduled,
+    bool_or(r.stage = 'pilot_no_show')                         as pilot_no_show,
+    bool_or(r.stage = 'pilot_completed')                       as pilot_completed,
+    bool_or(r.stage = 'msa_sent')                              as msa_sent,
+    bool_or(r.stage = 'closed_won')                            as won,
+    bool_or(r.stage = 'closed_lost')                           as lost,
+    min(r.entered_at) filter (where r.stage = 'closed_won')    as won_at
+from {{ source('core', 'deals') }} d
+left join ranked r on r.deal_id = d.deal_id
+group by d.deal_id, d.company_id, d.first_lead_id, d.hubspot_pipeline_id, d.acv

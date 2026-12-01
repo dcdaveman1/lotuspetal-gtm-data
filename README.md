@@ -1,0 +1,107 @@
+# LotusPetal lead database: dbt project
+
+The lead master database (Supabase Postgres) and the dbt project that builds, tests and documents its analytics.
+
+## Who owns what
+
+| Layer | Schema | Owned by | Changed how |
+|---|---|---|---|
+| Delivered files, as received | `raw` | `migrations/` + `raw.ingest_staged_file()` | New numbered migration |
+| Clean, related tables (source of truth) | `core` | `migrations/` + `core.load_list()` | New numbered migration |
+| Views for reporting and the HubSpot write-back | `analytics` | **dbt** (`models/marts/`) | Edit a model, `dbt build` |
+| Team-facing views for Metabase | `bi` | **dbt** (`models/bi/`) | Edit a model, `dbt build` |
+| HubSpot pull, transform and write-back | `raw.hubspot_*`, `core.*` | `supabase/functions/hubspot-sync` + `core.apply_hubspot_sync()` | Migration / function deploy |
+| Tests on all of the above | n/a | **dbt** (`models/*.yml`, `tests/`) | Edit YAML or add a `tests/*.sql` |
+
+dbt builds only `SELECT`-based views. The loader (`core.load_list`) matches people and companies row by row, upserts, suppresses and assigns owners; that stateful work stays in the database function, and dbt reads its output as a *source*.
+
+**Never edit an `analytics` or `bi` view in Supabase, DBeaver or a migration.** The next `dbt build` overwrites it. Change the model file instead.
+
+**Anything that reads a dbt view must itself be a dbt model.** On Postgres, dbt replaces a view by renaming the old one and dropping it with CASCADE, so a view built outside dbt on top of a dbt view is silently dropped on the next run. Two readers are safe because they look views up by name when they run: the `hubspot-sync` Edge Function (reads `analytics.hubspot_writeback_plan`) and Metabase (reads `bi.*` as `bi_reader`; `models/bi` re-grants access on every run).
+
+## One-time setup (Mac)
+
+Needs Python 3.10 or newer (`python3 --version`).
+
+```bash
+cd lotuspetal_dbt
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+mkdir -p ~/.dbt
+cp profiles.yml.example ~/.dbt/profiles.yml
+
+# The Supabase database password (Project Settings -> Database). Add this line to ~/.zshrc so it persists.
+export SUPABASE_DB_PASSWORD='your-database-password'
+
+dbt debug          # should end with "All checks passed!"
+```
+
+## First run
+
+```bash
+dbt build                  # dev: builds into dev_analytics and runs every test
+dbt build --target prod    # prod: takes over the 13 views in analytics and the 6 in bi
+```
+
+The prod build replaces the existing hand-made views with dbt-built ones. Before handing over, every model was built in a throwaway schema on the live database and compared with the live view: all 19 had identical definitions (as Postgres stores them) and identical rows, and all 98 tests passed (`scripts/validate_sql.py`).
+
+Run the first prod build just after a sync run (minutes :01 to :08): for a moment during the build, views are being swapped, and a sync reading the write-back plan at that instant would skip its writes until the next run.
+
+## Everyday commands
+
+| Command | What it does |
+|---|---|
+| `dbt build --target prod` | Rebuild every view and run every test. Run after loading a list or syncing HubSpot. |
+| `dbt test --target prod` | Tests only. |
+| `dbt source freshness --target prod` | Warns if no list has arrived in 14 days, errors after 30. |
+| `dbt build -s list_performance+` | Rebuild one model **and everything downstream of it**. Always keep the `+`: without it, the model's dependents are dropped (the run then fails on purpose and names them; `dbt build` restores them). |
+| `dbt docs generate && dbt docs serve` | Opens a site with every table, column, test and the lineage graph from `raw` to each view. |
+
+## What the tests guard
+
+Every `core` and `raw` key is checked for uniqueness, nulls, valid references and allowed values. On top of that, business rules the database can't enforce on its own:
+
+| Test | Fails when | Level |
+|---|---|---|
+| `assert_every_list_has_an_owner` | A loaded list has no SDR | error |
+| `assert_workable_leads_are_assigned` | An unsuppressed lead has no current owner, so nobody will dial it | error |
+| `assert_no_ownership_conflicts` | A lead isn't with its list's owner, or a list has no owner | error |
+| `unique_hubspot_import_queue_lp_lead_id` | The HubSpot queue has duplicate rows (e.g. a rep mapped to two HubSpot owner IDs) | error |
+| `assert_touches_resolve_to_a_rep` | Synced activity names someone not in `core.reps` (their calls are missing from scorecards) | warn |
+| `assert_hubspot_owner_mapped` | A lead is ready for HubSpot but its owner has no HubSpot owner ID | warn |
+| `assert_people_are_reachable` | A person has no working email or phone | warn |
+| `assert_deliveries_get_loaded` | A file was ingested over a day ago but never loaded | warn |
+| `assert_writeback_never_touches_protected_statuses` | The write-back would change Bad Timing, Unqualified or Open, or In Progress to anything but Open Deal | error |
+| `assert_writeback_only_moves_forward` | The write-back would move a Lead Status backward | error |
+| `assert_writeback_rows_are_complete` | A planned write is missing its contact, or a deal its contact, company, name, pipeline or stage | error |
+| `assert_one_new_deal_per_company` | One run would create two deals for the same company | error |
+| `assert_unresponsive_leads_were_never_reached` | A lead someone picked up, or with a deal, is marked unresponsive | error |
+| `assert_bi_lists_match_list_performance` | The dashboard's list numbers differ from the analytics view they come from | error |
+| `assert_daily_activity_grain` | `bi.daily_activity` has two rows for one day x SDR x list (would double-count) | error |
+| `assert_new_deals_have_an_owner` | A planned deal has no HubSpot owner | warn |
+| `assert_hubspot_writes_succeed` | A write to HubSpot failed, or hung for over an hour, in the last 7 days | warn |
+| `assert_all_models_exist` (runs after every run) | A model's view is missing after a run, e.g. dropped by a partial run | error |
+| source freshness on `raw.sync_runs` | No HubSpot sync in 30 minutes (warn) or 2 hours (error) | warn / error |
+
+## Changing things
+
+**An analytics view:** edit `models/marts/<view>.sql`, run `dbt build -s <view>+` (dev), check `dev_analytics.<view>`, then `dbt build --target prod`, then commit.
+
+**A new rule to test:** add a `tests/assert_<rule>.sql` that selects the rows that break the rule. Zero rows = pass. Add `{{ config(severity = 'warn') }}` at the top for a warning instead of a failure.
+
+**A `raw` or `core` table:** write `migrations/006_<what>.sql`, apply it in Supabase, then update `models/sources.yml` if columns changed.
+
+## Version control
+
+```bash
+git init && git add . && git commit -m "Lead database: migrations + dbt project"
+```
+
+Push to a **private** GitHub repo. `profiles.yml`, `.env`, `target/` and `.venv/` are git-ignored; never commit the database password.
+
+## Notes
+
+- `dbt build` may print a line about "dbt State" credentials. It's informational for dbt's paid platform; ignore it.
+- Pinned to dbt Core 1.12 and the Postgres adapter 1.11 (`requirements.txt`).
