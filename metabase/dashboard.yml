@@ -1,0 +1,109 @@
+# The GTM dashboard, defined as code. scripts/metabase_deploy.py builds it in Metabase through the API.
+#   - Merging a change to main deploys it (.github/workflows/metabase.yml); pull requests only validate.
+#   - Cards and the dashboard below are owned by this file: edits made by hand in Metabase are
+#     overwritten on the next deploy. Put changes here instead. Anything else in the collection is left alone.
+#   - Each card's SQL lives in metabase/cards/<file>.sql and reads only the bi schema.
+#
+# Layout: Metabase's grid is 24 columns wide; cards fill each tab left to right, wrapping to a new row.
+# size: [width, height] in grid units. A table usually wants height 6-9, a chart 6-8, a number 3-4.
+# Filters: a card is wired to a filter when its SQL contains {{slug}}. Wrap it in [[ ]] so it's optional.
+
+database: LotusPetal          # Metabase's display name for the Supabase connection
+collection: GTM Dashboard
+dashboard:
+  name: LotusPetal GTM
+  description: >
+    How each delivered list converts (dials -> connects -> meetings -> demos -> pilots -> contracts),
+    each SDR's activity and results, the outbound pipeline, and daily activity. Data refreshes every 10 minutes
+    from HubSpot via the lead database. Built from github.com/dcdaveman1/lotuspetal-gtm-data (metabase/).
+
+filters:
+  - slug: sdr
+    name: SDR
+    type: text
+  - slug: list_id
+    name: List
+    type: text
+  - slug: start_date
+    name: From date
+    type: date
+
+tabs:
+  - name: Lists
+    cards:
+      - name: List scoreboard
+        sql: 01_list_scoreboard.sql
+        display: table
+        size: [24, 7]
+      - name: List funnel
+        description: Pick one list with the List filter, or leave it empty for all lists combined.
+        sql: 02_list_funnel.sql
+        display: funnel
+        settings: {funnel.dimension: step, funnel.metric: count}
+        size: [12, 8]
+      - name: Meetings per 100 dials, by list
+        sql: 03_meetings_per_100_dials_by_list.sql
+        display: bar
+        settings: {graph.dimensions: [list_id], graph.metrics: [meetings_per_100_dials]}
+        size: [12, 8]
+      - name: Where each list's leads stand
+        sql: 04_lead_stage_by_list.sql
+        display: bar
+        settings: {graph.dimensions: [list_id, stage], graph.metrics: [leads], stackable.stack_type: stacked}
+        size: [24, 7]
+
+  - name: SDRs
+    cards:
+      - name: SDR scorecard
+        sql: 05_sdr_scorecard.sql
+        display: table
+        size: [24, 6]
+      - name: SDR by list
+        sql: 06_sdr_by_list.sql
+        display: table
+        size: [14, 7]
+      - name: Meetings booked, this week vs last
+        sql: 07_meetings_this_vs_last_week.sql
+        display: bar
+        settings: {graph.dimensions: [sdr, week], graph.metrics: [meetings_booked]}
+        size: [10, 7]
+
+  - name: Pipeline
+    cards:
+      - name: Demo show rate (%)
+        sql: 10_demo_show_rate.sql
+        display: scalar
+        size: [6, 4]
+      - name: Open deals by stage
+        sql: 08_open_deals_by_stage.sql
+        display: bar
+        settings: {graph.dimensions: [stage], graph.metrics: [deals]}
+        size: [9, 8]
+      - name: How far deals get
+        sql: 09_deal_stage_reach.sql
+        display: funnel
+        settings: {funnel.dimension: step, funnel.metric: count}
+        size: [9, 8]
+      - name: Deal list
+        sql: 11_deal_list.sql
+        display: table
+        links: [hubspot_url]          # shown as clickable links
+        size: [24, 8]
+
+  - name: Activity
+    cards:
+      - name: Today so far
+        sql: 14_today_so_far.sql
+        display: table
+        size: [24, 3]
+      - name: Daily dials, connects and meetings
+        description: Use From date to change the window; empty shows everything.
+        sql: 12_daily_activity.sql
+        display: line
+        settings: {graph.dimensions: [activity_date], graph.metrics: [dials, connects, conversations, meetings_booked]}
+        size: [16, 8]
+      - name: Call outcomes by week (share)
+        sql: 13_outcome_mix_by_week.sql
+        display: bar
+        settings: {graph.dimensions: [week], graph.metrics: [no_answer, voicemail, wrong_number, connect], stackable.stack_type: normalized}
+        size: [8, 8]
