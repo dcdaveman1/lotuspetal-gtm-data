@@ -15,9 +15,11 @@ models:
       - name: deal_id
         data_tests: [unique, not_null]
       - name: demo_completed
-        description: Entered Demo Completed, or reached a later stage (Pilot Scheduled through Won) without it (025).
+        description: Entered Demo Completed, or skipped it but reached Pilot Scheduled through Won (025) or Closed/Not Moving Ahead not straight from Demo No Show (026).
       - name: demo_completed_inferred
         description: True when demo_completed comes only from a later stage, not from Demo Completed itself.
+      - name: demo_completed_at
+        description: When the deal entered Demo Completed, or else the first stage that implies the demo happened.
 
   - name: list_performance
     description: >
