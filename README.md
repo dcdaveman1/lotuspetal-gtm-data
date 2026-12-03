@@ -103,6 +103,12 @@ To add a card: write `metabase/cards/NN_name.sql`, add an entry under the right 
 (name, sql, display, size, and chart settings), open a pull request. A filter reaches a card when its SQL
 contains `{{slug}}`; wrap the condition in `[[ ]]` so the card still works with the filter empty.
 
+The **Date range** filter (`period`) is different: it's a Metabase field filter tied to a column
+(`bi.daily_activity.activity_date` by default), which is what gives the picker its Last 7 days / This week /
+specific day / range options. In a card write `and {{period}}` with no column and no `[[ ]]`, and don't alias
+that table; Metabase fills in the condition, or `1 = 1` when the filter is empty. To read another date column
+on one card, add `fields: {period: bi.deals.created_at}` to that card. It defaults to the last 30 days.
+
 ## Everyday commands
 
 | Command | What it does |

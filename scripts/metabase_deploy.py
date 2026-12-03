@@ -27,8 +27,14 @@ DISPLAYS = {"table", "bar", "line", "area", "combo", "row", "pie", "funnel", "sc
 FILTER_TYPES = {
     "text": {"type": "string/=", "sectionId": "string", "tag_type": "text"},
     "date": {"type": "date/single", "sectionId": "date", "tag_type": "date"},
+    # A Metabase field filter: the picker offers Last 7/30 days, This week, a specific day, a range, etc.
+    # It is tied to one column (schema.table.column); write `and {{slug}}` in the SQL, not `col = {{slug}}`,
+    # and don't alias that table. Metabase fills in the condition, or 1 = 1 when the filter is empty.
+    "date_range": {"type": "date/all-options", "sectionId": "date", "tag_type": "dimension"},
 }
 TAG_RE = re.compile(r"\{\{\s*(\w+)\s*\}\}")
+FIELD_RE = re.compile(r"^(\w+)\.(\w+)\.(\w+)$")
+SQL_WORDS = {"where", "join", "left", "right", "inner", "full", "cross", "group", "order", "limit", "on", "union"}
 # stable IDs, so template tags and filter wiring keep the same IDs across deploys
 NS = uuid.UUID("6f1b8a7e-0c2d-4f5e-9a3b-1a2b3c4d5e6f")
 
@@ -62,6 +68,20 @@ def validate(cfg, filters, cards):
         for tag in c["tags"]:
             if tag not in filters:
                 errors.append(f"{where}: uses {{{{{tag}}}}} but no filter with that slug is defined")
+                continue
+            if filters[tag].get("type") == "date_range":
+                field = field_for(c, filters[tag])
+                m = FIELD_RE.match(field or "")
+                if not m:
+                    errors.append(f"{where}: date_range filter '{tag}' needs a column as schema.table.column "
+                                  f"(set `field` on the filter or `fields: {{{tag}: ...}}` on the card)")
+                else:
+                    refs = re.findall(rf"\b(?:from|join)\s+{m[1]}\.{m[2]}\b(?:\s+(?:as\s+)?(\w+))?", c["query"], re.I)
+                    if not refs or any(a and a.lower() not in SQL_WORDS for a in refs):
+                        errors.append(f"{where}: reads {field} through {{{{{tag}}}}}, so its SQL must select "
+                                      f"from {m[1]}.{m[2]} without an alias")
+                if re.search(rf"=\s*\{{\{{\s*{tag}\s*\}}\}}", c["query"]):
+                    errors.append(f"{where}: write `and {{{{{tag}}}}}`, not `column = {{{{{tag}}}}}` (it's a field filter)")
         settings = c.get("settings") or {}
         for key in ("graph.dimensions", "graph.metrics"):
             for col in settings.get(key, []):
@@ -97,17 +117,46 @@ def data_list(resp):
     return resp["data"] if isinstance(resp, dict) and "data" in resp else resp
 
 
-def template_tags(card, filters):
+def field_for(card, f):
+    """The column a date_range filter reads on this card: the card's override, else the filter's default."""
+    return (card.get("fields") or {}).get(f["slug"]) or f.get("field")
+
+
+def template_tags(card, filters, field_ids=None):
     tags = {}
     for slug in card["tags"]:
         f = filters[slug]
-        tags[slug] = {
+        tag = {
             "id": str(uuid.uuid5(NS, f"{card['name']}/{slug}")),
             "name": slug,
             "display-name": f["name"],
             "type": FILTER_TYPES[f["type"]]["tag_type"],
         }
+        if f["type"] == "date_range":
+            tag["dimension"] = ["field", field_ids[field_for(card, f)], None]
+            tag["widget-type"] = FILTER_TYPES["date_range"]["type"]
+        tags[slug] = tag
     return tags
+
+
+def mapping_target(f):
+    kind = "dimension" if f["type"] == "date_range" else "variable"
+    return [kind, ["template-tag", f["slug"]]]
+
+
+def lookup_fields(mb, db_id, cards, filters):
+    """Metabase field IDs for every schema.table.column a date_range filter reads."""
+    wanted = {field_for(c, filters[t]) for c in cards for t in c["tags"] if filters[t]["type"] == "date_range"}
+    if not wanted:
+        return {}
+    meta = mb.call("GET", f"/database/{db_id}/metadata")
+    have = {f"{t.get('schema')}.{t['name']}.{fld['name']}": fld["id"]
+            for t in meta.get("tables", []) for fld in t.get("fields", [])}
+    missing = sorted(wanted - have.keys())
+    if missing:
+        raise SystemExit(f"Metabase doesn't know these columns yet: {missing}. "
+                         "Run Admin > Databases > LotusPetal > Sync database schema, then deploy again.")
+    return {w: have[w] for w in wanted}
 
 
 def viz_settings(card):
@@ -157,6 +206,7 @@ def deploy(cfg, filters, cards):
     existing_cards = {i["name"]: i["id"] for i in items if i.get("model") == "card"}
     existing_dash = next((i["id"] for i in items if i.get("model") == "dashboard" and i["name"] == cfg["dashboard"]["name"]), None)
 
+    field_ids = lookup_fields(mb, db["id"], cards, filters)
     card_ids = {}
     for c in cards:
         body = {
@@ -168,7 +218,7 @@ def deploy(cfg, filters, cards):
             "dataset_query": {
                 "type": "native",
                 "database": db["id"],
-                "native": {"query": c["query"], "template-tags": template_tags(c, filters)},
+                "native": {"query": c["query"], "template-tags": template_tags(c, filters, field_ids)},
             },
         }
         if c["name"] in existing_cards:
@@ -189,11 +239,13 @@ def deploy(cfg, filters, cards):
         dash_id = existing_dash
         print(f"dashboard: updating '{d['name']}' (id {dash_id})")
 
-    parameters = [
-        {"id": f["slug"], "name": f["name"], "slug": f["slug"],
-         "type": FILTER_TYPES[f["type"]]["type"], "sectionId": FILTER_TYPES[f["type"]]["sectionId"]}
-        for f in cfg.get("filters", [])
-    ]
+    parameters = []
+    for f in cfg.get("filters", []):
+        p = {"id": f["slug"], "name": f["name"], "slug": f["slug"],
+             "type": FILTER_TYPES[f["type"]]["type"], "sectionId": FILTER_TYPES[f["type"]]["sectionId"]}
+        if f.get("default"):
+            p["default"] = f["default"]
+        parameters.append(p)
     tabs, dashcards = [], []
     next_card = -1
     for t_index, tab in enumerate(cfg["tabs"], start=1):
@@ -207,7 +259,7 @@ def deploy(cfg, filters, cards):
                 "row": row, "col": colx, "size_x": w, "size_y": h,
                 "series": [], "visualization_settings": {},
                 "parameter_mappings": [
-                    {"parameter_id": slug, "card_id": cid, "target": ["variable", ["template-tag", slug]]}
+                    {"parameter_id": slug, "card_id": cid, "target": mapping_target(filters[slug])}
                     for slug in c["tags"]
                 ],
             })
