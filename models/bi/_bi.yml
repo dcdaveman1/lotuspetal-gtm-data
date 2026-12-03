@@ -30,6 +30,10 @@ models:
               arguments:
                 values: ['demo_scheduled', 'demo_no_show', 'demo_completed', 'pilot_scheduled', 'pilot_no_show',
                          'pilot_completed', 'msa_sent', 'closed_won', 'closed_lost']
+      - name: demo_completed_at
+        description: When the deal entered Demo Completed, or, if it skipped that stage, when it first entered a stage that implies the demo happened (025, 026).
+      - name: demo_completed_inferred
+        description: The demo was counted as completed because the deal reached a later stage, not Demo Completed.
 
   - name: daily_activity
     description: One row per day (Eastern time) x SDR x list, with dials, outcomes, connects, conversations and meetings booked.
