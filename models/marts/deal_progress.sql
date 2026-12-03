@@ -1,5 +1,7 @@
 -- One row per deal: its pipeline, current stage, and every stage it has reached.
 -- Stages follow the HubSpot pipeline "Outbound Sales | Demo to Contract" (migration 010).
+-- demo_completed is also true when the deal reached a later stage (Pilot Scheduled through Won) without
+-- passing through Demo Completed (025); demo_completed_inferred says which. Closed lost implies nothing.
 with ranked as (
     select
         se.deal_id, se.stage, se.entered_at,
@@ -15,7 +17,9 @@ select
     max(r.stage) filter (where r.rn = 1)                       as current_stage,
     bool_or(r.stage = 'demo_scheduled')                        as demo_scheduled,
     bool_or(r.stage = 'demo_no_show')                          as demo_no_show,
-    bool_or(r.stage = 'demo_completed')                        as demo_completed,
+    bool_or(r.stage = 'demo_completed' or r.stage in {{ post_demo_stages() }}) as demo_completed,
+    not coalesce(bool_or(r.stage = 'demo_completed'), false)
+        and coalesce(bool_or(r.stage in {{ post_demo_stages() }}), false) as demo_completed_inferred,
     bool_or(r.stage = 'pilot_scheduled')                       as pilot_scheduled,
     bool_or(r.stage = 'pilot_no_show')                         as pilot_no_show,
     bool_or(r.stage = 'pilot_completed')                       as pilot_completed,
