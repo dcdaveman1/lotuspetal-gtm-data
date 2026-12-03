@@ -7,6 +7,9 @@
 # Layout: Metabase's grid is 24 columns wide; cards fill each tab left to right, wrapping to a new row.
 # size: [width, height] in grid units. A table usually wants height 6-9, a chart 6-8, a number 3-4.
 # Filters: a card is wired to a filter when its SQL contains {{slug}}. Wrap it in [[ ]] so it's optional.
+#   type date_range is a Metabase field filter (Last 7 days, This week, a specific day, a range...). It reads
+#   one column: `field` below, or `fields: {period: schema.table.column}` on a card. In the SQL write
+#   `and {{period}}` (no column, no [[ ]]) and don't alias that table. Empty means no date limit.
 
 database: LotusPetal          # Metabase's display name for the Supabase connection
 collection: GTM Dashboard
@@ -24,9 +27,11 @@ filters:
   - slug: list_id
     name: List
     type: text
-  - slug: start_date
-    name: From date
-    type: date
+  - slug: period
+    name: Date range
+    type: date_range
+    field: bi.daily_activity.activity_date    # the call date, Eastern time
+    default: past30days                       # clear the filter on the dashboard to see all time
 
 tabs:
   - name: Lists
@@ -54,19 +59,32 @@ tabs:
 
   - name: SDRs
     cards:
-      - name: SDR scorecard
-        sql: 05_sdr_scorecard.sql
+      - name: SDR activity in date range
+        description: Dials, connects and meetings booked per SDR, by call date. Change the window with Date range.
+        sql: 15_sdr_activity_in_range.sql
         display: table
-        size: [24, 6]
-      - name: SDR by list
-        sql: 06_sdr_by_list.sql
-        display: table
+        size: [24, 5]
+      - name: Meetings booked per week, by SDR
+        description: Weeks start Monday. Follows the Date range filter.
+        sql: 16_meetings_by_week_per_sdr.sql
+        display: bar
+        settings: {graph.dimensions: [week, sdr], graph.metrics: [meetings_booked]}
         size: [14, 7]
       - name: Meetings booked, this week vs last
         sql: 07_meetings_this_vs_last_week.sql
         display: bar
         settings: {graph.dimensions: [sdr, week], graph.metrics: [meetings_booked]}
         size: [10, 7]
+      - name: SDR scorecard
+        description: All time, including demos held, show rate, pilots and wins. Ignores Date range.
+        sql: 05_sdr_scorecard.sql
+        display: table
+        size: [24, 6]
+      - name: SDR by list
+        description: All time. Ignores Date range.
+        sql: 06_sdr_by_list.sql
+        display: table
+        size: [24, 7]
 
   - name: Pipeline
     cards:
@@ -97,12 +115,13 @@ tabs:
         display: table
         size: [24, 3]
       - name: Daily dials, connects and meetings
-        description: Use From date to change the window; empty shows everything.
+        description: Follows the Date range filter (last 30 days unless you change it).
         sql: 12_daily_activity.sql
         display: line
         settings: {graph.dimensions: [activity_date], graph.metrics: [dials, connects, conversations, meetings_booked]}
         size: [16, 8]
       - name: Call outcomes by week (share)
+        description: Follows the Date range filter.
         sql: 13_outcome_mix_by_week.sql
         display: bar
         settings: {graph.dimensions: [week], graph.metrics: [no_answer, voicemail, wrong_number, connect], stackable.stack_type: normalized}
