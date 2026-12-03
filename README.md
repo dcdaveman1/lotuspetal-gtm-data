@@ -6,7 +6,7 @@ The lead master database (Supabase Postgres) and the dbt project that builds, te
 
 | Layer | Schema | Owned by | Changed how |
 |---|---|---|---|
-| Delivered files, as received | `raw` | `migrations/` + `raw.ingest_staged_file()` | New numbered migration |
+| Delivered files, as received | `raw` | `migrations/` + `raw.ingest_file()` (automated) / `raw.ingest_staged_file()` (manual) | New numbered migration |
 | Clean, related tables (source of truth) | `core` | `migrations/` + `core.load_list()` | New numbered migration |
 | Views for reporting and the HubSpot write-back | `analytics` | **dbt** (`models/marts/`) | Edit a model, `dbt build` |
 | Team-facing views for Metabase | `bi` | **dbt** (`models/bi/`) | Edit a model, `dbt build` |
