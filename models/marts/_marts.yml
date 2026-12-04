@@ -77,6 +77,21 @@ models:
       - name: company_id
         data_tests: [unique, not_null]
 
+  - name: hubspot_list_segment_plan
+    description: >
+      What the next hubspot-sync run does to each list's static HubSpot segment (028): create, sync
+      (set members, rename) or delete. Read by name by the Edge Function, so its columns are a contract.
+    columns:
+      - name: list_id
+        data_tests: [unique, not_null]
+      - name: action
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ['create', 'sync', 'delete']
+      - name: segment_name
+        data_tests: [not_null]
   - name: hubspot_writeback_plan
     description: >
       What the next hubspot-sync run writes to HubSpot. Read by name by the Edge Function, so its

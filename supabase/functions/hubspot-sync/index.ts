@@ -11,6 +11,8 @@
 // Write-backs (016): after the pull, the run reads analytics.hubspot_writeback_plan and sends the actions
 // switched on in core.sync_settings (lead_status_writes, deal_creation). Every write is logged in
 // core.hubspot_writes before it is sent and marked done or error after. A failed write never fails the pull.
+// List segments (028): then, if list_segments is on, it creates, trims, renames and deletes one static
+// HubSpot segment per list from analytics.hubspot_list_segment_plan (logged in core.hubspot_writes too).
 // POST {"full": true} ignores the cursors and re-pulls everything since DEFAULT_START.
 // Secrets: Hubspot_key (or HUBSPOT_TOKEN) = HubSpot Service Key; SUPABASE_DB_URL is provided by Supabase.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
@@ -71,24 +73,33 @@ function token(): string {
   return t.trim();
 }
 
-async function hs(path: string, body: unknown): Promise<any> {
+class HubSpotError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
+async function hsReq(method: string, path: string, body?: unknown): Promise<any> {
   for (let attempt = 1; attempt <= 6; attempt++) {
     const r = await fetch(BASE + path, {
-      method: "POST",
+      method,
       headers: { Authorization: `Bearer ${token()}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-    if (r.ok) return await r.json();
+    if (r.ok) {
+      const text = await r.text();
+      return text ? JSON.parse(text) : null;
+    }
     if (r.status === 429 || r.status >= 500) {
       const wait = Number(r.headers.get("Retry-After")) * 1000 || 1000 * attempt;
       await sleep(wait);
       continue;
     }
     const text = await r.text();
-    throw new Error(`HubSpot ${path} -> ${r.status}: ${text.slice(0, 300)}`);
+    throw new HubSpotError(`HubSpot ${method} ${path} -> ${r.status}: ${text.slice(0, 300)}`, r.status);
   }
-  throw new Error(`HubSpot ${path}: gave up after repeated 429/5xx responses`);
+  throw new Error(`HubSpot ${method} ${path}: gave up after repeated 429/5xx responses`);
 }
+
+const hs = (path: string, body: unknown) => hsReq("POST", path, body);
 
 async function search(spec: Spec, since: string): Promise<{ id: string; properties: Record<string, unknown> }[]> {
   const out: { id: string; properties: Record<string, unknown> }[] = [];
@@ -205,6 +216,126 @@ async function writeBack(sql: any, run_id: number): Promise<Record<string, unkno
   return out;
 }
 
+// ---------------------------------------------------------------------------------------------
+// List segments (028): one static HubSpot segment per delivered list, kept equal to the list's
+// workable contacts. The plan is analytics.hubspot_list_segment_plan; switch: list_segments.
+type SegPlan = {
+  list_id: string; action: "create" | "sync" | "delete"; hubspot_list_id: string | null;
+  segment_name: string; current_name: string | null; owner_rep_id: string | null;
+  workable: number; member_ids: string[];
+};
+
+async function segmentMembers(listId: string): Promise<Set<string>> {
+  const have = new Set<string>();
+  let after: string | undefined;
+  do {
+    const page = await hsReq("GET",
+      `/crm/v3/lists/${listId}/memberships?limit=250${after ? `&after=${encodeURIComponent(after)}` : ""}`);
+    for (const m of page?.results ?? []) have.add(String(typeof m === "object" ? m.recordId : m));
+    after = page?.paging?.next?.after;
+    await sleep(100);
+  } while (after);
+  return have;
+}
+
+async function setSegmentMembers(listId: string, want: string[]): Promise<{ added: number; removed: number }> {
+  const have = await segmentMembers(listId);
+  const wantSet = new Set(want);
+  const add = want.filter((id) => !have.has(id));
+  const remove = [...have].filter((id) => !wantSet.has(id));
+  for (let i = 0; i < Math.max(add.length, remove.length); i += 1000) {
+    await hsReq("PUT", `/crm/v3/lists/${listId}/memberships/add-and-remove`,
+                { recordIdsToAdd: add.slice(i, i + 1000), recordIdsToRemove: remove.slice(i, i + 1000) });
+    await sleep(100);
+  }
+  return { added: add.length, removed: remove.length };
+}
+
+async function listSegments(sql: any, run_id: number): Promise<Record<string, unknown>> {
+  const plan: SegPlan[] = await sql`
+    select list_id, action, hubspot_list_id, segment_name, current_name, owner_rep_id::text, workable, member_ids
+      from analytics.hubspot_list_segment_plan`;
+  const out = { created: 0, synced: 0, renamed: 0, deleted: 0, added: 0, removed: 0, failed: 0, errors: [] as string[] };
+
+  // log first, mark done/error after, like the other writes
+  const begin = async (action: string, hubspotId: string | null, details: unknown) => {
+    const [{ write_id }] = await sql`
+      insert into core.hubspot_writes (run_id, action, hubspot_object, hubspot_id, details)
+      values (${run_id}, ${action}, 'lists', ${hubspotId}, ${JSON.stringify(details)}::text::jsonb) returning write_id`;
+    return write_id as number;
+  };
+  const finish = (write_id: number, err?: string, hubspotId?: string) => err
+    ? sql`update core.hubspot_writes set status = 'error', error = ${err}, finished_at = now() where write_id = ${write_id}`
+    : sql`update core.hubspot_writes set status = 'done', finished_at = now(),
+            hubspot_id = coalesce(${hubspotId ?? null}, hubspot_id) where write_id = ${write_id}`;
+
+  for (const p of plan) {
+    let write_id: number | null = null;
+    try {
+      if (p.action === "create") {
+        write_id = await begin("segment_create", null, { list_id: p.list_id, name: p.segment_name, members: p.workable });
+        let listId: string;
+        try {
+          const created = await hsReq("POST", "/crm/v3/lists", { name: p.segment_name, objectTypeId: "0-1", processingType: "MANUAL" });
+          listId = String(created.list.listId);
+        } catch (e) {
+          // a segment with this name already exists (e.g. made by hand): adopt it if it's static
+          if (!(e instanceof HubSpotError) || e.status >= 500) throw e;
+          const found = await hsReq("GET", `/crm/v3/lists/object-type-id/0-1/name/${encodeURIComponent(p.segment_name)}`);
+          if (!found?.list?.listId || found.list.processingType !== "MANUAL") throw e;
+          listId = String(found.list.listId);
+        }
+        await sql`insert into core.list_segments (list_id, hubspot_list_id, segment_name, owner_rep_id)
+                  values (${p.list_id}, ${listId}, ${p.segment_name}, ${p.owner_rep_id}::uuid)`;
+        const moved = await setSegmentMembers(listId, p.member_ids);
+        await sql`update core.list_segments set last_synced_at = now(), members = ${p.workable}
+                   where hubspot_list_id = ${listId}`;
+        await finish(write_id, undefined, listId);
+        out.created++; out.added += moved.added;
+
+      } else if (p.action === "sync") {
+        const listId = p.hubspot_list_id!;
+        if (p.current_name !== p.segment_name) {
+          write_id = await begin("segment_rename", listId, { list_id: p.list_id, from: p.current_name, to: p.segment_name });
+          await hsReq("PUT", `/crm/v3/lists/${listId}/update-list-name?listName=${encodeURIComponent(p.segment_name)}`);
+          await sql`update core.list_segments set segment_name = ${p.segment_name}, owner_rep_id = ${p.owner_rep_id}::uuid
+                     where hubspot_list_id = ${listId}`;
+          await finish(write_id); write_id = null;
+          out.renamed++;
+        }
+        const moved = await setSegmentMembers(listId, p.member_ids);
+        if (moved.added || moved.removed) {   // only log runs that changed something
+          write_id = await begin("segment_sync", listId, { list_id: p.list_id, ...moved, members: p.workable });
+          await finish(write_id); write_id = null;
+        }
+        await sql`update core.list_segments set last_synced_at = now(), members = ${p.workable}
+                   where hubspot_list_id = ${listId}`;
+        out.synced++; out.added += moved.added; out.removed += moved.removed;
+
+      } else if (p.action === "delete") {
+        const listId = p.hubspot_list_id!;
+        write_id = await begin("segment_delete", listId, { list_id: p.list_id, reason: "no workable leads left" });
+        try { await hsReq("DELETE", `/crm/v3/lists/${listId}`); }
+        catch (e) { if (!(e instanceof HubSpotError && e.status === 404)) throw e; }
+        await sql`update core.list_segments set deleted_at = now(), deleted_reason = 'no workable leads left'
+                   where hubspot_list_id = ${listId}`;
+        await finish(write_id);
+        out.deleted++;
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      // someone deleted the segment in HubSpot: forget it, so the next run makes a fresh one
+      if (e instanceof HubSpotError && e.status === 404 && p.hubspot_list_id) {
+        await sql`update core.list_segments set deleted_at = now(), deleted_reason = 'not found in HubSpot'
+                   where hubspot_list_id = ${p.hubspot_list_id} and deleted_at is null`;
+      }
+      if (write_id !== null) await finish(write_id, msg);
+      out.failed++; out.errors.push(`${p.list_id}: ${msg.slice(0, 200)}`);
+    }
+  }
+  return out;
+}
+
 Deno.serve(async (req) => {
   let full = false;
   try { full = Boolean((await req.json())?.full); } catch (_) { /* no body */ }
@@ -263,6 +394,12 @@ Deno.serve(async (req) => {
     let written: Record<string, unknown>;
     try { written = await writeBack(sql, run_id); }
     catch (e) { written = { error: e instanceof Error ? e.message : String(e) }; }
+    // list segments run after the Lead Status writes, so a lead reached this run leaves its segment now
+    const [seg] = await sql`select enabled from core.sync_settings where setting = 'list_segments'`;
+    if (seg?.enabled) {
+      try { written.list_segments = await listSegments(sql, run_id); }
+      catch (e) { written.list_segments = { error: e instanceof Error ? e.message : String(e) }; }
+    }
     await sql`update raw.sync_runs set status = 'ok', finished_at = now(),
                 fetched = ${JSON.stringify(fetched)}::text::jsonb, applied = ${JSON.stringify(applied)}::text::jsonb,
                 written = ${JSON.stringify(written)}::text::jsonb
