@@ -3,7 +3,8 @@
 --
 -- A list's workable contacts use the master segment's rule: owner = the list's SDR, LP List ID = this list,
 -- Lead Status New / Attempted to Contact / blank. A status the same run is about to write (the write-back
--- plan) counts already, so a lead that was just reached leaves the list segment in the same run.
+-- plan) or has just written (core.hubspot_writes, newer than the last pull) counts already, so a lead that
+-- was just reached leaves the list segment in the same run.
 --
 -- action:
 --   create  no live segment yet, and the list has workable contacts in HubSpot
@@ -21,13 +22,25 @@ pending as (
       from {{ ref('hubspot_writeback_plan') }}
      where action = 'set_lead_status'
 ),
+-- Lead Status writes that already went out but aren't in raw yet (the segment step runs after the writes,
+-- when they've left the plan; the next pull brings them back from HubSpot)
+written as (
+    select distinct on (w.hubspot_id) w.hubspot_id, w.details ->> 'to' as to_status, w.created_at
+      from {{ source('core', 'hubspot_writes') }} w
+     where w.action = 'set_lead_status' and w.status = 'done'
+       and w.created_at > now() - interval '1 day'
+     order by w.hubspot_id, w.created_at desc
+),
 list_contacts as (
     select h.hubspot_id,
            h.properties ->> 'lp_list_id' as list_id,
            h.properties ->> 'hubspot_owner_id' as owner_hs_id,
-           coalesce(p.to_status, h.properties ->> 'hs_lead_status', '') as effective_status
+           coalesce(p.to_status,
+                    case when wr.created_at > h.pulled_at then wr.to_status end,
+                    h.properties ->> 'hs_lead_status', '') as effective_status
       from {{ source('raw', 'hubspot_records') }} h
       left join pending p on p.hubspot_id = h.hubspot_id
+      left join written wr on wr.hubspot_id = h.hubspot_id
      where h.object_type = 'contacts'
        and h.properties ->> 'lp_list_id' is not null
 ),
