@@ -240,6 +240,13 @@ sources:
         columns:
           - name: setting
             data_tests: [unique, not_null]
+      - name: list_segments
+        description: The static HubSpot segment per delivered list that the sync creates, trims and deletes (028).
+        columns:
+          - name: segment_id
+            data_tests: [unique, not_null]
+          - name: hubspot_list_id
+            data_tests: [unique, not_null]
       - name: hubspot_writes
         description: Every write the sync sent to HubSpot, with old and new values and the result (016).
         columns:
