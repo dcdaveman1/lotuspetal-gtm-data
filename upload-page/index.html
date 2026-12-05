@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LotusPetal · Lead list drop</title>
+<style>
+  :root { --ink:#1d1d1f; --muted:#6e6e73; --line:#e5e5ea; --bg:#fafafa; --card:#fff; --accent:#5b3df5;
+          --ok:#1a7f37; --warn:#9a6700; --bad:#cf222e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  main { max-width: 880px; margin: 40px auto; padding: 0 20px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 22px; margin-bottom: 20px; }
+  .card h2 { font-size: 16px; margin: 0 0 14px; }
+  label { display:block; font-weight:600; font-size:13px; margin: 12px 0 6px; }
+  input[type=email], input[type=password], select { width:100%; padding:10px 12px; border:1px solid var(--line); border-radius:8px; font:inherit; background:#fff; }
+  .drop { border: 2px dashed var(--line); border-radius: 10px; padding: 26px; text-align: center; color: var(--muted); cursor: pointer; }
+  .drop.over { border-color: var(--accent); color: var(--accent); background: #f5f3ff; }
+  .drop input { display:none; }
+  button { margin-top:16px; padding:10px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button.link { background:none; color:var(--muted); padding:0; margin:0; font-weight:400; text-decoration:underline; }
+  button:disabled { opacity:.5; cursor:default; }
+  .row { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  .files { margin: 10px 0 0; padding: 0; list-style: none; font-size: 14px; }
+  .files li { padding: 4px 0; }
+  .bad { color: var(--bad); } .ok { color: var(--ok); } .warn { color: var(--warn); }
+  table { width:100%; border-collapse: collapse; font-size: 14px; }
+  th, td { text-align:left; padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .03em; }
+  .pill { display:inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .pill.loaded { background:#dafbe1; color:var(--ok); } .pill.loaded_with_errors { background:#fff8c5; color:var(--warn); }
+  .pill.rejected { background:#ffebe9; color:var(--bad); }
+  details summary { cursor:pointer; color: var(--muted); font-size: 13px; }
+  details ul { margin: 6px 0 0 16px; padding: 0; font-size: 13px; }
+  .hidden { display:none; }
+  .msg { margin-top: 12px; font-size: 14px; }
+  code { background:#f2f2f7; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Lead list drop</h1>
+  <p class="sub">Upload a delivery CSV. It's checked, loaded into the lead database and assigned to an SDR within a minute.</p>
+
+  <section id="signin" class="card hidden">
+    <h2>Sign in</h2>
+    <label for="email">Work email</label>
+    <input id="email" type="email" autocomplete="username">
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password">
+    <button id="signin-btn">Sign in</button>
+    <div id="signin-msg" class="msg"></div>
+  </section>
+
+  <section id="app" class="hidden">
+    <div class="card">
+      <div class="row"><h2>Upload</h2><span class="hint"><span id="who"></span> · <button class="link" id="signout">Sign out</button></span></div>
+      <div id="drop" class="drop">Drop CSV files here, or click to choose<input id="file" type="file" accept=".csv,text/csv" multiple></div>
+      <ul id="picked" class="files"></ul>
+      <label for="sdr">Assign to</label>
+      <select id="sdr"><option value="">Automatic (next SDR in rotation with room)</option></select>
+      <div class="hint">File name = list ID: <code>YYYY-MM-DD_source_label.csv</code>, e.g. <code>2026-12-04_usaspending_list13.csv</code>.
+        Corrections: <code>…_v2.csv</code>. Optional extras: <code>…_accounts.csv</code>, <code>…_signals.csv</code>.</div>
+      <button id="upload" disabled>Upload and load</button>
+      <div id="upload-msg" class="msg"></div>
+    </div>
+
+    <div class="card">
+      <div class="row"><h2>Recent loads</h2><button class="link" id="refresh">Refresh</button></div>
+      <table>
+        <thead><tr><th>When</th><th>File</th><th>Result</th><th>Assigned to</th><th>Leads added</th><th>Rejected / dropped</th></tr></thead>
+        <tbody id="reports"><tr><td colspan="6" class="hint">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="denied" class="card hidden">
+    <h2>Not on the uploader list</h2>
+    <p>You're signed in as <b id="denied-who"></b>, but this account can't upload lists. Ask GTM engineering to add you.</p>
+    <button class="link" id="signout2">Sign out</button>
+  </section>
+</main>
+
+<script type="module">
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+
+const SUPABASE_URL = "https://kojbjhbrpqkrmhtdbnnq.supabase.co";
+const SUPABASE_KEY = "sb_publishable_WH3XbgduktPmzAe7eyGxwQ_4UZBqpRN";   // public by design; access is enforced by Storage rules
+const BUCKET = "lead-lists";
+const NAME_RE = /^\d{4}-\d{2}-\d{2}_[A-Za-z0-9_-]+\.csv$/i;
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const $ = (id) => document.getElementById(id);
+const show = (id) => ["signin", "app", "denied"].forEach((s) => $(s).classList.toggle("hidden", s !== id));
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+let picked = [];
+
+async function route() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return show("signin");
+  const email = session.user.email;
+  const { data: allowed } = await sb.rpc("is_list_uploader");
+  if (!allowed) { $("denied-who").textContent = email; return show("denied"); }
+  $("who").textContent = email;
+  show("app");
+  const { data: sdrs } = await sb.rpc("list_upload_sdrs");
+  $("sdr").innerHTML = '<option value="">Automatic (next SDR in rotation with room)</option>' +
+    (sdrs ?? []).map((s) => `<option value="${esc(s.email)}">${esc(s.full_name)}</option>`).join("");
+  loadReports();
+}
+
+$("signin-btn").onclick = async () => {
+  $("signin-msg").textContent = "Signing in…";
+  const { error } = await sb.auth.signInWithPassword({ email: $("email").value.trim(), password: $("password").value });
+  $("signin-msg").innerHTML = error ? `<span class="bad">${esc(error.message)}</span>` : "";
+  if (!error) route();
+};
+$("password").addEventListener("keydown", (e) => { if (e.key === "Enter") $("signin-btn").click(); });
+for (const id of ["signout", "signout2"]) $(id).onclick = async () => { await sb.auth.signOut(); show("signin"); };
+
+// picking files
+const drop = $("drop");
+drop.onclick = () => $("file").click();
+drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+drop.ondragleave = () => drop.classList.remove("over");
+drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); pick([...e.dataTransfer.files]); };
+$("file").onchange = (e) => pick([...e.target.files]);
+
+function pick(files) {
+  picked = files;
+  $("picked").innerHTML = files.map((f) => NAME_RE.test(f.name)
+    ? `<li>📄 ${esc(f.name)} <span class="hint">(${Math.ceil(f.size / 1024)} KB)</span></li>`
+    : `<li class="bad">📄 ${esc(f.name)}: the name must be the list ID, e.g. 2026-12-04_usaspending_list13.csv</li>`).join("");
+  $("upload").disabled = !files.length || files.some((f) => !NAME_RE.test(f.name));
+}
+
+$("upload").onclick = async () => {
+  const sdr = $("sdr").value;
+  const prefix = sdr ? `inbox/${sdr}/` : "inbox/";
+  $("upload").disabled = true;
+  $("upload-msg").textContent = "Uploading…";
+  for (const f of picked) {
+    const { error } = await sb.storage.from(BUCKET).upload(prefix + f.name, f, { contentType: "text/csv", upsert: false });
+    if (error) {
+      $("upload-msg").innerHTML = `<span class="bad">${esc(f.name)}: ${esc(error.message)}</span>`;
+      $("upload").disabled = false;
+      return;
+    }
+  }
+  $("upload-msg").textContent = "Uploaded. Loading into the database…";
+  const { data, error } = await sb.functions.invoke("list-ingest", { body: {} });
+  if (error) $("upload-msg").innerHTML = `<span class="warn">Uploaded. The loader will pick it up within 5 minutes (${esc(error.message)}).</span>`;
+  else $("upload-msg").innerHTML = (data?.reports ?? []).map((r) =>
+    `<div><span class="pill ${r.outcome}">${label(r.outcome)}</span> ${esc(r.file)}${r.error ? ` <span class="bad">${esc(r.error)}</span>` : ""}</div>`).join("") || "Nothing new to load.";
+  picked = []; $("picked").innerHTML = ""; $("file").value = "";
+  loadReports();
+};
+
+const label = (o) => ({ loaded: "Loaded", loaded_with_errors: "Loaded, some rows rejected", rejected: "Rejected" }[o] ?? o);
+
+async function loadReports() {
+  const { data: files, error } = await sb.storage.from(BUCKET).list("reports", { limit: 25, sortBy: { column: "name", order: "desc" } });
+  if (error) { $("reports").innerHTML = `<tr><td colspan="6" class="bad">${esc(error.message)}</td></tr>`; return; }
+  const rows = await Promise.all((files ?? []).filter((f) => f.name.endsWith(".json")).map(async (f) => {
+    const { data } = await sb.storage.from(BUCKET).download(`reports/${f.name}`);
+    try { return JSON.parse(await data.text()); } catch { return null; }
+  }));
+  const list = rows.filter(Boolean);
+  if (!list.length) { $("reports").innerHTML = '<tr><td colspan="6" class="hint">No lists loaded yet.</td></tr>'; return; }
+  $("reports").innerHTML = list.map((r) => {
+    const load = Object.fromEntries(Object.entries(r.load ?? {}).map(([k, v]) => [k.trim(), v]));
+    const problems = (r.problems ?? []).map((p) =>
+      `<li class="${p.severity === "error" ? "bad" : "warn"}">${esc(p.problem)}: ${p.rows} row${p.rows === 1 ? "" : "s"}${p.columns?.length ? ` (${esc(p.columns.join(", "))})` : ""}, first at row ${p.first_row}</li>`).join("");
+    const owner = r.owner_name ? `${esc(r.owner_name)}${r.assigned_by === "override" ? ' <span class="hint">chosen</span>'
+      : r.assigned_by === "all_over_cap" ? ` <span class="hint">everyone over ${r.cap}; smallest backlog</span>` : ""}` : "–";
+    return `<tr>
+      <td>${new Date(r.received_at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</td>
+      <td>${esc(r.file)}${r.uploaded_by ? `<div class="hint">${esc(r.uploaded_by)}</div>` : ""}</td>
+      <td><span class="pill ${r.outcome}">${label(r.outcome)}</span>${r.error ? `<div class="bad">${esc(r.error)}</div>` : ""}${r.note ? `<div class="hint">${esc(r.note)}</div>` : ""}
+          ${problems ? `<details><summary>What to fix</summary><ul>${problems}</ul></details>` : ""}</td>
+      <td>${owner}</td>
+      <td>${load["leads added this run"] ?? "–"}</td>
+      <td>${r.errors ?? 0} / ${r.warnings ?? 0}</td></tr>`;
+  }).join("");
+}
+$("refresh").onclick = loadReports;
+
+sb.auth.onAuthStateChange((_e, session) => { if (!session) show("signin"); });
+route();
+</script>
+</body>
+</html>

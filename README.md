@@ -109,6 +109,24 @@ specific day / range options. In a card write `and {{period}}` with no column an
 that table; Metabase fills in the condition, or `1 = 1` when the filter is empty. To read another date column
 on one card, add `fields: {period: bi.deals.created_at}` to that card. It defaults to the last 30 days.
 
+## List drop (`upload-page/`, `supabase/functions/list-ingest/`)
+
+The list team uploads delivery CSVs on the upload page (`upload-page/index.html`, a static page on any
+host). Files land in the private Storage bucket `lead-lists` (migration 030):
+
+- `inbox/<file>.csv` is assigned by rotation; `inbox/<sdr email>/<file>.csv` goes to that SDR.
+- `list-ingest` (Edge Function) claims each file, runs `raw.ingest_file` (027) and
+  `core.assign_and_load` (029), moves it to `processed/` or `rejected/`, writes `reports/<file>.json`
+  (shown on the page) and posts to Teams if the `TEAMS_WEBHOOK_URL` secret is set. The page calls it
+  right after an upload; the pg_cron job `list-ingest` runs it every 5 minutes as a backstop (created
+  from the `hubspot-sync` job's command so the key is never written down).
+- Assignment: next SDR in rotation (`core.reps`: role `sdr`, no `ended_on`, `in_rotation`) with fewer
+  undialed leads than `assignment_backlog_cap` (300, in `core.sync_settings`); if all are over, the one
+  with the smallest backlog, flagged `all_over_cap`.
+- Who may upload: emails in `core.list_uploaders`, signed in with a Supabase Auth account (email +
+  password, created in Authentication → Users). To add someone:
+  `insert into core.list_uploaders (email, name) values ('name@lotuspetal.ai', 'Name');`
+
 ## Everyday commands
 
 | Command | What it does |
